@@ -2,7 +2,7 @@ import axios from 'axios';
 
 // ── CONFIGURATION DE L'URL DE BASE ──
 // Remplace 5000 par le port exact affiché dans ton terminal .NET (ex: 5234, 5001...)
-const API_URL = 'http://localhost:5125/api'; 
+const API_URL = 'https://projethotelbackend-production.up.railway.app/api'; 
 
 const api = axios.create({
     baseURL: API_URL,

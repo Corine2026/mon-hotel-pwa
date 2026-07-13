@@ -13,6 +13,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
+import ScanCNI from "./ScanCNI";
 
 /* ─────────────────────────────────────────────────────────────────────────────
    DESIGN TOKENS — identiques à GestionChambres.jsx / GestionClients.jsx
@@ -315,6 +316,8 @@ function ModalReservation({ open, onClose, reservation, clients, chambres, onSav
   const isEdit = Boolean(reservation);
   const blank = { clientId:"", chambreId:"", type:"nuitee", dateDebut:"", dateFin:"", montant:"", statut:"enattente" };
   const [form, setForm] = useState(blank);
+  const [showScan, setShowScan] = useState(false);
+  const [scanDone, setScanDone] = useState(false);
 
   useEffect(()=>{
     if (reservation) {
@@ -329,15 +332,31 @@ function ModalReservation({ open, onClose, reservation, clients, chambres, onSav
       });
     } else {
       setForm(blank);
+      setShowScan(false);
+      setScanDone(false);
     }
   },[reservation, open]); // eslint-disable-line
+
+  /* Quand le scan OCR réussit : on cherche le client correspondant dans la
+     liste chargée (par numéro CNI) et on le pré-sélectionne dans le select. */
+  const handleScanSuccess = useCallback((data) => {
+    setShowScan(false);
+    setScanDone(true);
+    if (data.numero) {
+      const client = clients.find(c =>
+        c.numeroCNI === data.numero ||
+        (c.nom?.toLowerCase() === data.nom?.toLowerCase() &&
+         c.prenom?.toLowerCase() === data.prenom?.toLowerCase())
+      );
+      if (client) {
+        setForm(f => ({ ...f, clientId: client.id }));
+      }
+    }
+  }, [clients]);
 
   const s = (k) => (ev) => setForm(p=>({...p,[k]:ev.target.value}));
   const g2 = { display:"grid", gridTemplateColumns:"1fr 1fr", gap:14 };
 
-  // Aperçu du montant calculé automatiquement (prixNuitee/prixSieste × nb de nuits)
-  // si le champ Montant est laissé vide — purement informatif côté front, le
-  // calcul définitif est fait par Reservation.CalculerMontant() côté backend.
   const chambreChoisie = chambres.find(c => c.id === form.chambreId);
   const apercuMontant = useMemo(() => {
     if (!chambreChoisie || !form.dateDebut || !form.dateFin) return null;
@@ -354,11 +373,6 @@ function ModalReservation({ open, onClose, reservation, clients, chambres, onSav
     if (!form.dateFin)   manquants.push("Date de départ");
 
     if (manquants.length > 0) {
-      // ⚠️ Avant ce fix, un return silencieux ici faisait que cliquer sur
-      // "Enregistrer" sans avoir choisi de client/chambre dans les <select>
-      // (qui démarrent vides par défaut) ne faisait absolument rien, sans
-      // aucune erreur visible — d'où l'impression que le bouton ne marchait
-      // pas du tout.
       if (onValidationError) {
         onValidationError(`Champ(s) requis manquant(s) : ${manquants.join(", ")}`);
       }
@@ -376,8 +390,49 @@ function ModalReservation({ open, onClose, reservation, clients, chambres, onSav
   };
 
   return (
-    <Modal open={open} onClose={onClose} title={isEdit?"Modifier":"Nouvelle"} accent={isEdit?`Réservation ${reservation?.numero||""}`:"Réservation"} width={620}
+    <Modal open={open} onClose={onClose} title={isEdit?"Modifier":"Nouvelle"} accent={isEdit?`Réservation ${reservation?.numero||""}`:"Réservation"} width={660}
       footer={<><button style={BTN_CANCEL} onClick={onClose}>Annuler</button><button style={BTN_SAVE} className="sbtn-hover" onClick={save}><Ico.Arrow/>Enregistrer</button></>}>
+
+      {/* ── BLOC SCAN CNI (uniquement à la création) ── */}
+      {!isEdit && (
+        <div style={{ marginBottom:16 }}>
+          {!showScan ? (
+            <div style={{ display:"flex", alignItems:"center", gap:12, padding:"10px 14px", background:"rgba(0,180,255,.07)", border:"1px solid rgba(0,180,255,.22)", borderRadius:10 }}>
+              <span style={{ fontSize:22 }}>📷</span>
+              <div style={{ flex:1 }}>
+                <div style={{ fontSize:13, fontWeight:500, color:"#fff" }}>
+                  {scanDone ? "✅ Scan effectué — client pré-sélectionné si trouvé" : "Accélérez la saisie avec le scan automatique"}
+                </div>
+                <div style={{ fontSize:11.5, color:"rgba(255,255,255,.6)", marginTop:2 }}>
+                  {scanDone ? "Vérifiez le client sélectionné ci-dessous et complétez les dates." : "Photographiez la CNI ou le passeport du client pour remplir automatiquement."}
+                </div>
+              </div>
+              {!scanDone && (
+                <button
+                  onClick={()=>setShowScan(true)}
+                  style={{ padding:"8px 14px", borderRadius:8, background:`linear-gradient(135deg,#1e5fc8,#00b4ff)`, border:"none", color:"#fff", fontSize:12.5, fontWeight:500, cursor:"pointer", whiteSpace:"nowrap" }}
+                >
+                  Scanner le document
+                </button>
+              )}
+              {scanDone && (
+                <button
+                  onClick={()=>{ setShowScan(true); setScanDone(false); }}
+                  style={{ padding:"8px 14px", borderRadius:8, background:"rgba(255,255,255,.08)", border:"1px solid rgba(255,255,255,.15)", color:"rgba(255,255,255,.7)", fontSize:12.5, cursor:"pointer", whiteSpace:"nowrap" }}
+                >
+                  Rescanner
+                </button>
+              )}
+            </div>
+          ) : (
+            <ScanCNI
+              onScanSuccess={handleScanSuccess}
+              onClose={()=>setShowScan(false)}
+              typeDocument="CNI"
+            />
+          )}
+        </div>
+      )}
 
       <div style={SEC}>Client & Chambre</div>
       <div className="form-grid-2" style={g2}>
