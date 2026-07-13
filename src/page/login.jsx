@@ -26,7 +26,7 @@ function Login() {
 
       // Essayer d'abord le backend réel
       try {
-        const response = await fetch('http://localhost:5125/api/Auth/login', {
+        const response = await fetch('https://projethotelbackend-production.up.railway.app/api/Auth/login', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

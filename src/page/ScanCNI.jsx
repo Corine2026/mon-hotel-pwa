@@ -63,74 +63,237 @@ const C = {
    OCR PARSER — extrait les champs depuis le texte brut Tesseract
    Optimisé pour CNI camerounaise + passeports francophones
 ───────────────────────────────────────────────────────────────────────────── */
+/**
+ * Parser OCR calqué exactement sur les deux formats de CNI camerounaises :
+ *
+ * FORMAT A — CNI PROVISOIRE (titre d'identité provisoire) :
+ *   Nom / Name          → DJUISSE TATSING
+ *   Prénoms / Surnames  → GALLELE CORINE
+ *   Né(e) le / Born on  → 01.12.2003   A / At  BAFOUSSAM
+ *   Date de délivrance  → 20.12.2024
+ *   Valable du          → 20.12.2024   au  20.03.2025
+ *   Identifiant demande → OU01255I5JAWW6EKHRG2
+ *
+ * FORMAT B — CNI BIOMÉTRIQUE :
+ *   NOM/SURNAME         → POKAM POPBOU
+ *   PRENOMS/GIVEN NAMES → ANGE LOIQUE
+ *   DATE DE NAISSANCE/DATE OF BIRTH → 15.08.2000
+ *   LIEU DE NAISSANCE/PLACE OF BIRTH → BAFOUSSAM
+ *   SEXE/SEX            → F
+ */
 function parseOCRText(rawText) {
   if (!rawText) return {};
-  const lines = rawText.split("\n").map(l => l.trim()).filter(Boolean);
-  const text  = rawText.toUpperCase();
-  const res   = {};
+  const res = {};
 
-  // ── Numéro CNI ──
+  // Normalisation : on travaille sur le texte original ET en majuscules
+  const raw  = rawText;
+  const up   = rawText.toUpperCase();
+  const lines = rawText.split("\n").map(l => l.trim()).filter(Boolean);
+
+  /* ──────────────────────────────────────────────────────────────────────
+     Utilitaire : parser une date DD.MM.YYYY ou DD/MM/YYYY ou DD-MM-YYYY
+     et la convertir en YYYY-MM-DD pour les inputs HTML type="date"
+  ────────────────────────────────────────────────────────────────────── */
+  const parseDate = (str) => {
+    if (!str) return null;
+    const clean = str.trim();
+    const m = clean.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})/);
+    if (!m) return null;
+    const d = new Date(`${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`);
+    return isNaN(d) ? null : d.toISOString().split("T")[0];
+  };
+
+  /* ──────────────────────────────────────────────────────────────────────
+     Utilitaire : extraire la valeur qui suit un label billingue
+     ex: extractAfterLabel("NOM", "NAME") → "DJUISSE TATSING"
+         cherche "NOM" ou "NAME", puis prend la prochaine ligne non-vide
+         OU le contenu sur la même ligne après les deux-points / slash
+  ────────────────────────────────────────────────────────────────────── */
+  const extractAfterLabel = (...labels) => {
+    for (const label of labels) {
+      // Cherche dans le texte en majuscules
+      const idx = up.indexOf(label);
+      if (idx === -1) continue;
+
+      // Texte sur la même ligne après le label
+      const lineAfter = up.slice(idx + label.length).split("\n")[0];
+      const sameLine  = lineAfter.replace(/^[\s:\/\-|]+/, "").trim();
+      if (sameLine.length >= 2 && !/^\d+$/.test(sameLine)) {
+        // Nettoie les labels bilingues résiduels (ex: "DJUISSE TATSING NAME")
+        const cleaned = sameLine
+          .split(/\s{2,}|\|/)[0]  // coupe sur double espace ou pipe
+          .replace(/\b(NAME|SURNAME|GIVEN\s*NAMES?|PRENOM|BIRTH|DATE)\b/gi, "")
+          .trim();
+        if (cleaned.length >= 2) return cleaned;
+      }
+
+      // Sinon cherche la ligne suivante dans le tableau de lignes original
+      const labelLineIdx = lines.findIndex(l =>
+        l.toUpperCase().includes(label)
+      );
+      if (labelLineIdx >= 0 && labelLineIdx + 1 < lines.length) {
+        const nextLine = lines[labelLineIdx + 1].trim();
+        if (nextLine.length >= 2 && !/^[0-9.\/\-]+$/.test(nextLine)) {
+          return nextLine
+            .split(/\s{2,}/)[0]
+            .replace(/\b(NAME|SURNAME|GIVEN\s*NAMES?)\b/gi, "")
+            .trim();
+        }
+      }
+    }
+    return null;
+  };
+
+  /* ══════════════════════════════════════════════════════════════════════
+     1. NOM (Nom de famille)
+     CNI provisoire  : "Nom\nName" suivi de "DJUISSE TATSING"
+     CNI biométrique : "NOM/SURNAME" suivi de "POKAM POPBOU"
+  ══════════════════════════════════════════════════════════════════════ */
+  const nomRaw = extractAfterLabel(
+    "NOM/SURNAME", "NOM / SURNAME", "NOM\nNAME", "NOM",
+  );
+  if (nomRaw) {
+    // Sur la CNI provisoire le nom et le prénom sont sur la même ligne parfois
+    // ex: "DJUISSE TATSING" = nom, on prend tout jusqu'à un double espace
+    res.nom = nomRaw.split(/\s{2,}/)[0].trim();
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     2. PRÉNOM(S)
+     CNI provisoire  : "Prénoms\nSurnames" suivi de "GALLELE CORINE"
+     CNI biométrique : "PRENOMS/GIVEN NAMES" suivi de "ANGE LOIQUE"
+  ══════════════════════════════════════════════════════════════════════ */
+  const prenomRaw = extractAfterLabel(
+    "PRENOMS/GIVEN NAMES", "PRENOM/GIVEN NAME",
+    "PRÉNOMS\nSURNAMES", "PRÉNOMS", "PRENOMS",
+  );
+  if (prenomRaw) res.prenom = prenomRaw.split(/\s{2,}/)[0].trim();
+
+  /* ══════════════════════════════════════════════════════════════════════
+     3. DATE DE NAISSANCE
+     CNI provisoire  : "Né(e) le\nBorn on  01.12.2003"
+     CNI biométrique : "DATE DE NAISSANCE/DATE OF BIRTH\n15.08.2000"
+     On collecte TOUTES les dates du texte, puis on filtre par logique
+     (date de naissance = la plus ancienne qui est dans [1940, aujourd'hui-15ans])
+  ══════════════════════════════════════════════════════════════════════ */
+  // Extraction directe via label
+  const dnLabelPatterns = [
+    /N[ÉE]E?\s*(?:LE)?\s*[\/\\|]?\s*BORN\s*ON\s*[:\|]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
+    /DATE\s*DE\s*NAISSANCE\s*[\/]?\s*DATE\s*OF\s*BIRTH\s*[:\n]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
+    /N[ÉE]E?\s*LE\s*[:\|]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
+    /BORN\s*ON\s*[:\|]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
+  ];
+  for (const p of dnLabelPatterns) {
+    const m = raw.match(p);
+    if (m) { const d = parseDate(m[1]); if (d) { res.dateNaissance = d; break; } }
+  }
+
+  // Fallback : trouver toutes les dates DD.MM.YYYY dans le texte
+  if (!res.dateNaissance) {
+    const allDates = [];
+    const dateRx = /\b(\d{1,2}[\/\-\.])(0?[1-9]|1[0-2])[\/\-\.](\d{4})\b/g;
+    let m;
+    while ((m = dateRx.exec(raw)) !== null) {
+      const d = parseDate(m[0]);
+      if (d) allDates.push(d);
+    }
+    // La date de naissance est typiquement la plus ancienne (avant 2010)
+    const dn = allDates
+      .filter(d => parseInt(d.slice(0,4)) < 2010 && parseInt(d.slice(0,4)) > 1930)
+      .sort()[0];
+    if (dn) res.dateNaissance = dn;
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     4. LIEU DE NAISSANCE
+     "A / At  BAFOUSSAM"  ou  "LIEU DE NAISSANCE/PLACE OF BIRTH\nBAFOUSSAM"
+  ══════════════════════════════════════════════════════════════════════ */
+  const lieuPatterns = [
+    /\bA\s*\/?\s*AT\s*[:\|]?\s*([A-ZÀÉÈÊ]{3,30})/i,
+    /LIEU\s*DE\s*NAISSANCE\s*[\/]?\s*PLACE\s*OF\s*BIRTH\s*[:\n]?\s*([A-ZÀÉÈÊ]{3,30})/i,
+    /PLACE\s*OF\s*BIRTH\s*[:\n]?\s*([A-ZÀÉÈÊ]{3,30})/i,
+  ];
+  for (const p of lieuPatterns) {
+    const m = raw.match(p);
+    if (m && m[1]) { res.lieuNaissance = m[1].trim(); break; }
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     5. SEXE
+     CNI biométrique : "F" ou "M" isolé sur sa ligne après la date de naissance
+     CNI provisoire  : pas de champ sexe explicite
+  ══════════════════════════════════════════════════════════════════════ */
+  const sexePatterns = [
+    /SEXE\s*[\/]?\s*SEX\s*[:\|]?\s*([MF])\b/i,
+    /\bSEX\s*[:\|]?\s*([MF])\b/i,
+    // Sur la CNI biométrique le sexe est souvent seul sur une ligne entre
+    // la date de naissance et la taille
+    /^\s*([MF])\s*$/m,
+    /\b([MF])\s+1\.\d{2}\b/,   // "F 1.86" (sexe + taille)
+  ];
+  for (const p of sexePatterns) {
+    const m = raw.match(p);
+    if (m) {
+      res.sexe = m[1].toUpperCase() === "M" ? "Homme" : "Femme";
+      break;
+    }
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     6. NATIONALITÉ — toujours Camerounaise pour ces documents
+  ══════════════════════════════════════════════════════════════════════ */
+  if (/CAMEROUN|CAMEROON/i.test(raw)) res.nationalite = "Camerounaise";
+
+  /* ══════════════════════════════════════════════════════════════════════
+     7. NUMÉRO DE DOCUMENT
+     CNI provisoire  : "OU01255I5JAWW6EKHRG2" (identifiant demande)
+                       ou "KIT255"
+     CNI biométrique : numéro sur le bord de la carte (MRZ ou code-barres)
+  ══════════════════════════════════════════════════════════════════════ */
   const numPatterns = [
-    /\b(\d{1,2}\s?\d{2}\s?\d{2,4}\s?\d{3,6})\b/,
-    /\b([A-Z]{1,2}\d{6,9})\b/,
-    /(?:N[°o]?\s*|NUM[ÉE]RO\s*)([A-Z0-9\s-]{6,20})/i,
+    // Identifiant demande format provisoire : lettres+chiffres 18-20 chars
+    /\b([A-Z]{2}\d{5}[A-Z0-9]{8,14})\b/,
+    // Format biométrique côté carte
+    /\b([A-Z]{1,2}\d{7,9}[A-Z]?)\b/,
+    // Fallback : toute séquence alphanumérique longue isolée
+    /\b([A-Z0-9]{10,20})\b/,
   ];
   for (const p of numPatterns) {
-    const m = rawText.match(p);
-    if (m) { res.numero = m[1].replace(/\s+/g,"").trim(); break; }
-  }
-
-  // ── Nom ──
-  const nomMatch = text.match(/NOM\s*:?\s*([A-ZÀ-Ü\s-]{2,30})/);
-  if (nomMatch) res.nom = nomMatch[1].trim().split(/\s+/)[0];
-
-  // ── Prénom ──
-  const prenomMatch = text.match(/PR[ÉE]NOM\s*:?\s*([A-ZÀ-Ü\s-]{2,40})/);
-  if (prenomMatch) res.prenom = prenomMatch[1].trim().split(/\s{2,}/)[0].trim();
-
-  // Fallback noms par lignes
-  if (!res.nom || !res.prenom) {
-    const nameLines = lines.filter(l =>
-      l.length > 3 && l.length < 40 &&
-      /^[A-ZÀ-Üa-zà-ü\s-]+$/.test(l) &&
-      !/(REPUBLIQUE|CAMEROUN|CARTE|NATIONAL|IDENTITE|DATE|SEXE|NUM|BIRTH)/i.test(l)
-    );
-    if (nameLines.length >= 2) {
-      if (!res.nom)    res.nom    = nameLines[0];
-      if (!res.prenom) res.prenom = nameLines[1];
+    const m = raw.match(p);
+    if (m && !["REPUBLIQUE","CAMEROUN","CAMEROON","NATIONAL","IDENTITE"].includes(m[1])) {
+      res.numero = m[1].trim();
+      break;
     }
   }
 
-  // ── Date de naissance ──
-  const datePatterns = [
-    /(?:N[ÉE]E?\s*LE|DATE\s*DE\s*NAISSANCE\s*:?)\s*(\d{2}[\/\-\.]\d{2}[\/\-\.]\d{4})/i,
-    /\b(\d{2}[\/\-\.]\d{2}[\/\-\.]\d{4})\b/,
-    /\b(\d{4}[\/\-\.]\d{2}[\/\-\.]\d{2})\b/,
+  /* ══════════════════════════════════════════════════════════════════════
+     8. DATES DE DÉLIVRANCE ET D'EXPIRATION
+     CNI provisoire : "Date de délivrance  20.12.2024"
+                      "Valable du 20.12.2024  au  20.03.2025"
+     CNI biométrique : généralement au dos de la carte (non scanné ici)
+  ══════════════════════════════════════════════════════════════════════ */
+  const delivPatterns = [
+    /DATE?\s*DE?\s*D[ÉE]LIVRANCE\s*[:\|]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
+    /DATE\s*OF\s*ISSUE\s*[:\|]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
   ];
-  for (const p of datePatterns) {
-    const m = rawText.match(p);
-    if (m) {
-      const parts = m[1].split(/[\/\-\.]/);
-      const d = parseInt(parts[0]) > 1900
-        ? new Date(`${parts[0]}-${parts[1].padStart(2,"0")}-${parts[2].padStart(2,"0")}`)
-        : new Date(`${parts[2]}-${parts[1].padStart(2,"0")}-${parts[0].padStart(2,"0")}`);
-      if (!isNaN(d)) { res.dateNaissance = d.toISOString().split("T")[0]; break; }
-    }
+  for (const p of delivPatterns) {
+    const m = raw.match(p);
+    if (m) { const d = parseDate(m[1]); if (d) { res.dateDelivrance = d; break; } }
   }
 
-  // ── Sexe ──
-  if (/\bSEXE\s*:?\s*M\b/.test(text) || /\bMASCULIN\b/.test(text)) res.sexe = "Homme";
-  else if (/\bSEXE\s*:?\s*F\b/.test(text) || /\bFEMININ\b/.test(text)) res.sexe = "Femme";
-
-  // ── Nationalité ──
-  if (/CAMEROUN/i.test(text)) res.nationalite = "Camerounaise";
-  else {
-    const natM = text.match(/NATIONALIT[ÉE]\s*:?\s*([A-ZÀ-Ü]{4,30})/);
-    if (natM) res.nationalite = natM[1].trim();
+  const expiPatterns = [
+    /VALABLE\s*DU\s*[\d.\/]+\s*(?:AU|TO)\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
+    /VALID\s*(?:UNTIL|TO)\s*[:\|]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
+    /EXPIR[AE]\s*[:\|]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
+  ];
+  for (const p of expiPatterns) {
+    const m = raw.match(p);
+    if (m) { const d = parseDate(m[1]); if (d) { res.dateExpiration = d; break; } }
   }
 
   return res;
 }
+
 
 /* ─────────────────────────────────────────────────────────────────────────────
    CSS INJECTÉ
@@ -279,9 +442,22 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
         }
       });
 
+      // Paramètres optimisés pour les CNI camerounaises :
+      // - PSM 6 : suppose un bloc de texte uniforme (meilleur pour documents structurés)
+      // - OEM 1 : moteur LSTM seul (plus précis que le legacy)
+      // - preserve_interword_spaces : garde les espaces entre mots (important pour
+      //   "DJUISSE TATSING" vs "DJUISSETATSING")
+      // - tessedit_char_whitelist : on n'exclut rien pour ne pas rater les dates (points)
+      //   et les identifiants alphanumériques mixtes
       await worker.setParameters({
         tessedit_pageseg_mode: "6",
+        tessedit_ocr_engine_mode: "1",
         preserve_interword_spaces: "1",
+        // Aide Tesseract à reconnaître les caractères courants sur CNI camerounaise
+        tessedit_char_whitelist:
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" +
+          "ÀÂÄÉÈÊËÎÏÔÖÙÛÜÇàâäéèêëîïôöùûüç" +
+          "0123456789 .,/-:|()\n",
       });
 
       setProgress(35);
@@ -293,10 +469,18 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
       const conf = Math.round(data.confidence);
       setConfidence(conf);
       setRawText(data.text);
+
+      // Log du texte brut pour faciliter le debug (visible dans la console du navigateur)
+      console.group("🔍 OCR Result");
+      console.log("Confidence:", conf + "%");
+      console.log("Raw text:\n" + data.text);
+      console.groupEnd();
+
       setProgress(92);
       setProgressMsg("Extraction des données…");
 
       const fields = parseOCRText(data.text);
+      console.log("Parsed fields:", fields);
 
       // Évaluation qualité
       let finalMode = "success";
