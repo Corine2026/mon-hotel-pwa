@@ -103,6 +103,26 @@ function parseOCRText(rawText) {
     return isNaN(d) ? null : d.toISOString().split("T")[0];
   };
 
+  // Mots/fragments qui indiquent qu'on a capturé un résidu de l'en-tête
+// ou d'un autre champ plutôt qu'un vrai nom
+const NOISE_BLACKLIST = [
+  "REPUBL", "CAMEROUN", "CAMEROON", "NATIONAL", "IDENTITE", "IDENTITY",
+  "CARTE", "CARD", "NOM", "NAME", "SURNAME", "PRENOM", "GIVEN",
+  "NAISSANCE", "BIRTH", "SEXE", "SEX", "TAILLE", "HEIGHT",
+  "PROFESSION", "OCCUPATION", "SIGNATURE",
+];
+
+// Un nom valide : que des lettres (accents inclus), espaces, apostrophes,
+// tirets — longueur raisonnable, et rien de la liste noire
+const isPlausibleName = (str) => {
+  if (!str) return false;
+  const s = str.trim();
+  if (s.length < 2 || s.length > 40) return false;
+  if (!/^[A-ZÀÂÄÉÈÊËÎÏÔÖÙÛÜÇ\s'\-]+$/i.test(s)) return false;
+  const upper = s.toUpperCase();
+  return !NOISE_BLACKLIST.some(word => upper.includes(word));
+};
+
   /* ──────────────────────────────────────────────────────────────────────
      Utilitaire : extraire la valeur qui suit un label billingue
      ex: extractAfterLabel("NOM", "NAME") → "DJUISSE TATSING"
@@ -110,40 +130,41 @@ function parseOCRText(rawText) {
          OU le contenu sur la même ligne après les deux-points / slash
   ────────────────────────────────────────────────────────────────────── */
   const extractAfterLabel = (...labels) => {
-    for (const label of labels) {
-      // Cherche dans le texte en majuscules
-      const idx = up.indexOf(label);
-      if (idx === -1) continue;
+  for (const label of labels) {
+    const idx = up.indexOf(label);
+    if (idx === -1) continue;
 
-      // Texte sur la même ligne après le label
-      const lineAfter = up.slice(idx + label.length).split("\n")[0];
-      const sameLine  = lineAfter.replace(/^[\s:\/\-|]+/, "").trim();
-      if (sameLine.length >= 2 && !/^\d+$/.test(sameLine)) {
-        // Nettoie les labels bilingues résiduels (ex: "DJUISSE TATSING NAME")
-        const cleaned = sameLine
-          .split(/\s{2,}|\|/)[0]  // coupe sur double espace ou pipe
-          .replace(/\b(NAME|SURNAME|GIVEN\s*NAMES?|PRENOM|BIRTH|DATE)\b/gi, "")
+    const lineAfter = up.slice(idx + label.length).split("\n")[0];
+    const sameLine  = lineAfter.replace(/^[\s:\/\-|]+/, "").trim();
+    if (sameLine.length >= 2 && !/^\d+$/.test(sameLine)) {
+      const cleaned = sameLine
+        .split(/\s{2,}|\|/)[0]
+        .replace(/\b(NAME|SURNAME|GIVEN\s*NAMES?|PRENOM|BIRTH|DATE)\b/gi, "")
+        .trim();
+      if (isPlausibleName(cleaned)) return cleaned;   // ← validation ajoutée
+    }
+
+    const labelLineIdx = lines.findIndex(l => l.toUpperCase().includes(label));
+    if (labelLineIdx >= 0 && labelLineIdx + 1 < lines.length) {
+      const nextLine = lines[labelLineIdx + 1].trim();
+      if (nextLine.length >= 2 && !/^[0-9.\/\-]+$/.test(nextLine)) {
+        const cleaned2 = nextLine
+          .split(/\s{2,}/)[0]
+          .replace(/\b(NAME|SURNAME|GIVEN\s*NAMES?)\b/gi, "")
           .trim();
-        if (cleaned.length >= 2) return cleaned;
+        if (isPlausibleName(cleaned2)) return cleaned2;  // ← validation ajoutée
       }
-
-      // Sinon cherche la ligne suivante dans le tableau de lignes original
-      const labelLineIdx = lines.findIndex(l =>
-        l.toUpperCase().includes(label)
-      );
-      if (labelLineIdx >= 0 && labelLineIdx + 1 < lines.length) {
-        const nextLine = lines[labelLineIdx + 1].trim();
-        if (nextLine.length >= 2 && !/^[0-9.\/\-]+$/.test(nextLine)) {
-          return nextLine
-            .split(/\s{2,}/)[0]
-            .replace(/\b(NAME|SURNAME|GIVEN\s*NAMES?)\b/gi, "")
-            .trim();
-        }
+      // Si la ligne suivante n'est pas plausible, essaie la ligne d'après
+      // (utile si l'OCR a inséré une ligne vide ou un résidu entre le label et le nom)
+      if (labelLineIdx + 2 < lines.length) {
+        const nextLine2 = lines[labelLineIdx + 2].trim();
+        const cleaned3 = nextLine2.split(/\s{2,}/)[0].trim();
+        if (isPlausibleName(cleaned3)) return cleaned3;
       }
     }
-    return null;
-  };
-
+  }
+  return null;
+};
   /* ══════════════════════════════════════════════════════════════════════
      1. NOM (Nom de famille)
      CNI provisoire  : "Nom\nName" suivi de "DJUISSE TATSING"
