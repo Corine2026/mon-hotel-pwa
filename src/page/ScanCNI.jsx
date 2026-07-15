@@ -21,7 +21,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 /* ─────────────────────────────────────────────────────────────────────────────
    CONFIG
 ───────────────────────────────────────────────────────────────────────────── */
-const API_BASE_URL = `http://${typeof window !== "undefined"
+const API_BASE_URL = import.meta.env.VITE_API_URL || `http://${typeof window !== "undefined"
   ? window.location.hostname : "localhost"}:5125/api`;
 
 const getAuthHeaders = () => {

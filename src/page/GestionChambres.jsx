@@ -42,8 +42,7 @@ const C = {
 // page elle-même était chargée depuis une IP différente — ce qui déclenche
 // un blocage CORS car le backend ne reconnaît pas cette requête comme
 // venant de la même origine que celle qu'il autorise.
-const API_BASE_URL = `http://${window.location.hostname}:5125/api`;
-
+const API_BASE_URL = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:5125/api`;
 const getAuthHeaders = () => {
   const token = localStorage.getItem("token");
   const headers = {
