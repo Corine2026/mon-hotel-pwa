@@ -138,6 +138,29 @@ function parseOCRText(rawText) {
   );
   if (prenomRaw) res.prenom = prenomRaw.split(/\s{2,}/)[0].trim();
 
+  /* ══════════════════════════════════════════════════════════════════════
+     FALLBACK POSITIONNEL — certains moteurs OCR (ex: OCR.space) ne captent
+     pas toujours les libellés de champs ("NOM/SURNAME", "PRENOMS/GIVEN
+     NAMES"...) alors même que la vraie valeur juste à côté est bien lue.
+     Sans libellé détecté, extractAfterLabel échoue systématiquement même
+     si le nom/prénom est présent dans le texte brut.
+
+     Repli : sur une CNI biométrique, les deux premières lignes "plausibles"
+     (cf. isPlausibleName) qui suivent l'en-tête bilingue sont quasi
+     toujours, dans l'ordre, le NOM puis le(s) PRÉNOM(S).
+  ══════════════════════════════════════════════════════════════════════ */
+  if (!res.nom || !res.prenom) {
+    const candidateLines = lines
+      .map(l => l.split(/\s{2,}/)[0].trim())
+      .filter(isPlausibleName);
+    if (!res.nom && candidateLines[0]) {
+      res.nom = candidateLines[0];
+    }
+    if (!res.prenom && candidateLines[1] && candidateLines[1] !== res.nom) {
+      res.prenom = candidateLines[1];
+    }
+  }
+
   const dnLabelPatterns = [
     /N[ÉE]E?\s*(?:LE)?\s*[\/\\|]?\s*BORN\s*ON\s*[:\|]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
     /DATE\s*DE\s*NAISSANCE\s*[\/]?\s*DATE\s*OF\s*BIRTH\s*[:\n]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
@@ -244,7 +267,7 @@ const CSS = `
 /* ─────────────────────────────────────────────────────────────────────────────
    COMPOSANT PRINCIPAL
 ───────────────────────────────────────────────────────────────────────────── */
-export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }) {
+export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI", saveToBackend = false }) {
   const [mode,         setMode]        = useState("idle");
   const [progress,     setProgress]    = useState(0);
   const [progressMsg,  setProgressMsg] = useState("");
@@ -343,7 +366,11 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
     setCapturing(false);
   }, [stopStream]);
 
-  /* ── Convertit dataURL ou File/Blob en base64 pur (sans préfixe data:...) ── */
+  /* ── Convertit dataURL, blob: URL ou File/Blob en base64 pur (sans préfixe data:...) ──
+     L'import de fichier (handleFileChange) stocke l'image sous forme d'URL
+     "blob:..." via URL.createObjectURL(file) — il faut la re-fetcher pour
+     obtenir les octets, contrairement à une "data:..." qui contient déjà
+     le base64 directement. ── */
   const toBase64 = (imageSource) => new Promise((resolve, reject) => {
     if (typeof imageSource === "string" && imageSource.startsWith("data:")) {
       resolve(imageSource.split(",")[1]);
@@ -354,6 +381,19 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
       reader.onload = () => resolve(reader.result.split(",")[1]);
       reader.onerror = reject;
       reader.readAsDataURL(imageSource);
+      return;
+    }
+    if (typeof imageSource === "string") {
+      // Cas "blob:..." (import de fichier) ou toute autre URL fetchable
+      fetch(imageSource)
+        .then(res => res.blob())
+        .then(blob => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result.split(",")[1]);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        })
+        .catch(reject);
       return;
     }
     reject(new Error("Format d'image non pris en charge."));
@@ -403,31 +443,39 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
       if (conf < 35 || !ocrResult.text) finalMode = "error";
       else if (conf < 60) finalMode = "blurry";
 
-      // Sauvegarde backend (non bloquant)
-      try {
-        await fetch(`${API_BASE_URL}/ScanDocuments/sauvegarder`, {
-          method: "POST",
-          headers: getAuthHeaders(),
-          body: JSON.stringify({
-            ...fields,
-            typeDocument,
-            scoreConfiance : conf,
-            qualiteImage   : conf >= 75 ? "Bonne" : conf >= 55 ? "Acceptable" : "Mauvaise",
-            texteOCRBrut   : ocrResult.text,
-            imageBase64    : base64,
-          }),
-        });
-      } catch { /* sauvegarde non bloquante */ }
+      // Sauvegarde backend (optionnelle — désactivée par défaut).
+      // ⚠️ Ce circuit crée un ScanDocument + un Client en base de façon
+      // "best-effort" (erreurs avalées), en dehors du circuit propre
+      // POST /api/Clients utilisé par GestionClients.jsx (qui gère les
+      // erreurs et rafraîchit la liste correctement). Ne l'active que si
+      // tu as vraiment besoin de tracer chaque scan indépendamment d'une
+      // création de client explicite par l'utilisateur.
+      if (saveToBackend) {
+        try {
+          await fetch(`${API_BASE_URL}/ScanDocuments/sauvegarder`, {
+            method: "POST",
+            headers: getAuthHeaders(),
+            body: JSON.stringify({
+              ...fields,
+              typeDocument,
+              scoreConfiance : conf,
+              qualiteImage   : conf >= 75 ? "Bonne" : conf >= 55 ? "Acceptable" : "Mauvaise",
+              texteOCRBrut   : ocrResult.text,
+              imageBase64    : base64,
+            }),
+          });
+        } catch { /* sauvegarde non bloquante */ }
+      }
 
       setExtracted(fields);
       setProgress(100);
       setProgressMsg("Terminé !");
       setMode(finalMode === "blurry" ? "blurry" : finalMode);
-
-      if (finalMode !== "error") {
-        onScanSuccess?.({ ...fields, scoreConfiance: conf, texteOCRBrut: ocrResult.text });
-      }
-
+      // Note : onScanSuccess n'est PAS appelé ici automatiquement — l'utilisateur
+      // doit d'abord voir l'écran "Données extraites" et cliquer sur
+      // "✓ Utiliser ces données". Sans cette étape de revue, un scan qui rate
+      // certains champs (photo floue, reflet...) fermait le panneau et
+      // renvoyait des données vides sans que personne ne le remarque.
     } catch (err) {
       console.error("Erreur OCR:", err);
       setErrorMsg(err.message || "Erreur inconnue lors du scan.");

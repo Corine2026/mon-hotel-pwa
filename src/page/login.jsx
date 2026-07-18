@@ -1,4 +1,24 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+
+/* ─────────────────────────────────────────────────────────────────────────
+   HOOK : détecte si l'écran est en dessous d'un seuil (mobile/tablette)
+   Les styles étant en inline (CSS-in-JS), on ne peut pas utiliser de
+   media queries CSS classiques sur ces propriétés — ce hook permet de
+   recalculer les styles en JS à chaque redimensionnement / rotation.
+───────────────────────────────────────────────────────────────────────── */
+function useIsMobile(breakpoint = 768) {
+  const [isMobile, setIsMobile] = useState(
+    typeof window !== 'undefined' ? window.innerWidth <= breakpoint : false
+  );
+
+  useEffect(() => {
+    const handleResize = () => setIsMobile(window.innerWidth <= breakpoint);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [breakpoint]);
+
+  return isMobile;
+}
 
 function Login() {
   // États pour les champs du formulaire
@@ -10,6 +30,8 @@ function Login() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
+
+  const isMobile = useIsMobile();
 
   // Fonction de connexion liée au Backend
   const handleSubmit = async (e) => {
@@ -95,7 +117,17 @@ function Login() {
   };
 
   return (
-    <div style={styles.container}>
+    <div style={{
+      ...styles.container,
+      // Sur mobile : on autorise le défilement vertical (le contenu empilé
+      // en colonne peut dépasser la hauteur de l'écran) et on utilise
+      // 100dvh (dynamic viewport height) pour éviter que la barre d'adresse
+      // du navigateur mobile ne masque une partie du formulaire.
+      height: isMobile ? 'auto' : '100vh',
+      minHeight: isMobile ? '100dvh' : '100vh',
+      overflow: isMobile ? 'auto' : 'hidden',
+      padding: isMobile ? '20px 0' : 0,
+    }}>
       {/* INJECTION DES ANIMATIONS CSS DYNAMIQUES */}
       <style>{`
         @keyframes gradientMove {
@@ -112,39 +144,79 @@ function Login() {
           from { opacity: 0; transform: scale(0.95); }
           to { opacity: 1; transform: scale(1); }
         }
+        /* Empêche iOS de zoomer automatiquement sur les champs quand leur
+           font-size est < 16px — appliqué en plus du style inline pour
+           couvrir tous les navigateurs mobiles de façon fiable. */
+        @media (max-width: 768px) {
+          input[type="text"], input[type="password"] { font-size: 16px !important; }
+        }
       `}</style>
 
-      <div style={{...styles.loginWrapper, animation: 'fadeIn 0.8s ease-out forwards'}}>
+      <div style={{
+        ...styles.loginWrapper,
+        animation: 'fadeIn 0.8s ease-out forwards',
+        ...(isMobile ? {
+          flexDirection: 'column',
+          width: '94%',
+          maxWidth: '460px',
+          height: 'auto',
+          margin: '0 auto',
+        } : {}),
+      }}>
         
         {/* SECTION GAUCHE : BANNIÈRE ÉPURÉE AVEC LOGO ANIMÉ */}
-        <div style={styles.leftBanner}>
-          <div style={styles.logoContainer}>
+        <div style={{
+          ...styles.leftBanner,
+          ...(isMobile ? {
+            padding: '28px 20px 20px',
+            borderRight: 'none',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.05)',
+          } : {}),
+        }}>
+          <div style={{
+            ...styles.logoContainer,
+            ...(isMobile ? { transform: 'none' } : {}),
+          }}>
             <img 
               src="/logoHotel.jpg" 
               alt="Logo Hôtel Mamfouo Gloire" 
               style={{
-                width: '180px', 
+                width: isMobile ? '120px' : '180px',
                 height: 'auto', 
-                marginBottom: '20px',
+                marginBottom: isMobile ? '12px' : '20px',
                 borderRadius: '12px',
                 boxShadow: '0 10px 25px rgba(0,0,0,0.4)',
                 animation: 'floatLogo 4s ease-in-out infinite'
               }} 
             />
-            <p style={styles.tagline}>VOTRE SÉJOUR EST GLORIEUX CHEZ NOUS !</p>
+            <p style={{
+              ...styles.tagline,
+              ...(isMobile ? { fontSize: '11px', maxWidth: '280px' } : {}),
+            }}>VOTRE SÉJOUR EST GLORIEUX CHEZ NOUS !</p>
           </div>
 
-          <div style={styles.footerText}>
-            © 2026 Hôtel Mamfouo Gloire - Tous droits réservés
-          </div>
+          {!isMobile && (
+            <div style={styles.footerText}>
+              © 2026 Hôtel Mamfouo Gloire - Tous droits réservés
+            </div>
+          )}
         </div>
 
         {/* SECTION DROITE : FORMULAIRE DE CONNEXION */}
-        <div style={styles.rightFormSection}>
+        <div style={{
+          ...styles.rightFormSection,
+          ...(isMobile ? { padding: '24px 24px 32px' } : {}),
+        }}>
           
           <div style={styles.formHeader}>
-            <h2 style={styles.welcomeTitle}>BIENVENUE <span style={styles.highlight}>GLOIRE</span></h2>
-            <p style={styles.welcomeSubtitle}>Connectez-vous à votre espace de gestion hôtelière</p>
+            <h2 style={{
+              ...styles.welcomeTitle,
+              ...(isMobile ? { fontSize: '22px' } : {}),
+            }}>BIENVENUE <span style={styles.highlight}>GLOIRE</span></h2>
+            <p style={{
+              ...styles.welcomeSubtitle,
+              ...(isMobile ? { fontSize: '13px' } : {}),
+            }}>Connectez-vous à votre espace de gestion hôtelière</p>
           </div>
 
           {/* Messages de Notification d'API (Erreur / Succès) */}
@@ -163,7 +235,10 @@ function Login() {
                   placeholder="jean.kamga@hotel.com"
                   required
                   disabled={loading}
-                  style={styles.input}
+                  style={{
+                    ...styles.input,
+                    fontSize: isMobile ? '16px' : '15px', // évite le zoom auto iOS
+                  }}
                 />
               </div>
             </div>
@@ -179,7 +254,10 @@ function Login() {
                   placeholder="••••••••"
                   required
                   disabled={loading}
-                  style={styles.input}
+                  style={{
+                    ...styles.input,
+                    fontSize: isMobile ? '16px' : '15px', // évite le zoom auto iOS
+                  }}
                 />
                 <span 
                   style={styles.togglePassword} 
@@ -190,14 +268,24 @@ function Login() {
               </div>
             </div>
 
-            <div style={styles.optionsRow}>
+            <div style={{
+              ...styles.optionsRow,
+              ...(isMobile ? { flexDirection: 'column', alignItems: 'flex-start', gap: '10px' } : {}),
+            }}>
               <label style={styles.rememberMe}>
                 <input type="checkbox" style={styles.checkbox} /> Se souvenir de moi
               </label>
               <span style={styles.forgotLink}>Mot de passe oublié ?</span>
             </div>
 
-            <button type="submit" disabled={loading} style={styles.submitButton}>
+            <button
+              type="submit"
+              disabled={loading}
+              style={{
+                ...styles.submitButton,
+                padding: isMobile ? '16px' : '14px', // cible tactile plus grande
+              }}
+            >
               {loading ? 'Connexion en cours...' : '➔ Se connecter'}
             </button>
           </form>
@@ -210,7 +298,7 @@ function Login() {
 
 // 🎨 DESIGN SYSTEM CSS-IN-JS ORIGINAL
 const styles = {
-  container: { width: '100vw', height: '100vh', display: 'flex', justifyContent: 'center', alignItems: 'center', background: 'radial-gradient(circle at 20% 30%, #0d3276 0%, #03102c 50%, #010614 100%)', backgroundSize: '150% 150%', animation: 'gradientMove 10s ease infinite', fontFamily: "'Segoe UI', Roboto, sans-serif", margin: 0, overflow: 'hidden', position: 'relative' },
+  container: { width: '100vw', display: 'flex', justifyContent: 'center', alignItems: 'center', background: 'radial-gradient(circle at 20% 30%, #0d3276 0%, #03102c 50%, #010614 100%)', backgroundSize: '150% 150%', animation: 'gradientMove 10s ease infinite', fontFamily: "'Segoe UI', Roboto, sans-serif", margin: 0, position: 'relative' },
   loginWrapper: { display: 'flex', width: '90%', maxWidth: '1000px', height: '85vh', backgroundColor: 'rgba(4, 14, 38, 0.7)', backdropFilter: 'blur(20px)', borderRadius: '24px', border: '1px solid rgba(255, 255, 255, 0.08)', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.8)', zIndex: 2 },
   leftBanner: { flex: 1, background: 'linear-gradient(135deg, rgba(13, 50, 118, 0.3) 0%, rgba(3, 16, 44, 0.8) 100%)', borderRight: '1px solid rgba(255, 255, 255, 0.05)', padding: '40px', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', color: '#fff', position: 'relative' },
   logoContainer: { display: 'flex', flexDirection: 'column', alignItems: 'center', transform: 'translateY(-20px)' },

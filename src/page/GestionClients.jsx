@@ -11,6 +11,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
+import ScanCNI from "./ScanCNI";
 
 /* ─────────────────────────────────────────────────────────────────────────────
    IMAGES HERO — 3 photos de réception/accueil, encodées en base64 pour garder
@@ -304,6 +305,8 @@ function ModalClient({ open, onClose, client, onSave }) {
   const isEdit = Boolean(client);
   const blank  = { nom:"", prenom:"", sexe:"homme", dateNaissance:"", ville:"", telephone:"", numeroCNI:"", photoUrl:"" };
   const [form,setForm] = useState(blank);
+  const [showScan, setShowScan] = useState(false);
+  const [scanDone, setScanDone] = useState(false);
 
   useEffect(()=>{
     if (client) {
@@ -320,10 +323,30 @@ function ModalClient({ open, onClose, client, onSave }) {
     } else {
       setForm(blank);
     }
+    setShowScan(false);
+    setScanDone(false);
   },[client, open]); // eslint-disable-line
 
   const s  = (k) => (ev) => setForm(p=>({...p,[k]:ev.target.value}));
   const g2 = { display:"grid", gridTemplateColumns:"1fr 1fr", gap:14 };
+
+  /* Le scan ne fait que PRÉ-REMPLIR le formulaire — la création réelle du
+     client passe toujours par le bouton "Enregistrer" ci-dessous, qui
+     utilise le circuit POST/PUT /api/Clients déjà fiable (avec gestion
+     d'erreurs et rafraîchissement de la liste). Le scan lui-même n'écrit
+     jamais directement en base (saveToBackend reste à false). */
+  const handleScanSuccess = useCallback((data) => {
+    setShowScan(false);
+    setScanDone(true);
+    setForm(f => ({
+      ...f,
+      nom:           data.nom           || f.nom,
+      prenom:        data.prenom        || f.prenom,
+      dateNaissance: data.dateNaissance || f.dateNaissance,
+      sexe:          data.sexe ? data.sexe.toLowerCase() : f.sexe,
+      numeroCNI:     data.numero        || f.numeroCNI,
+    }));
+  }, []);
 
   const save = () => {
     if(!form.nom.trim() || !form.prenom.trim()) return;
@@ -334,6 +357,37 @@ function ModalClient({ open, onClose, client, onSave }) {
   return (
     <Modal open={open} onClose={onClose} title={isEdit?"Modifier":"Nouveau"} accent={isEdit?`Client ${client?.prenom} ${client?.nom}`:"Client"}
       footer={<><button style={BTN_CANCEL} onClick={onClose}>Annuler</button><button style={BTN_SAVE} className="sbtn-hover" onClick={save}><Ico.Arrow/>Enregistrer</button></>}>
+
+      {/* ── BLOC SCAN CNI (uniquement à la création) ── */}
+      {!isEdit && (
+        <div style={{ marginBottom:16 }}>
+          {!showScan ? (
+            <div style={{ display:"flex", alignItems:"center", gap:12, padding:"10px 14px", background:"rgba(0,180,255,.07)", border:"1px solid rgba(0,180,255,.22)", borderRadius:10 }}>
+              <span style={{ fontSize:22 }}>📷</span>
+              <div style={{ flex:1 }}>
+                <div style={{ fontSize:13, fontWeight:500, color:"#fff" }}>
+                  {scanDone ? "✅ Champs pré-remplis par le scan" : "Accélérez la saisie avec le scan automatique"}
+                </div>
+                <div style={{ fontSize:11.5, color:"rgba(255,255,255,.6)", marginTop:2 }}>
+                  {scanDone ? "Vérifiez les champs ci-dessous puis enregistrez." : "Photographiez la CNI du client pour remplir automatiquement le formulaire."}
+                </div>
+              </div>
+              <button
+                onClick={()=>setShowScan(true)}
+                style={{ padding:"8px 14px", borderRadius:8, background:`linear-gradient(135deg,#1e5fc8,#00b4ff)`, border:"none", color:"#fff", fontSize:12.5, fontWeight:500, cursor:"pointer", whiteSpace:"nowrap" }}
+              >
+                {scanDone ? "Rescanner" : "Scanner le document"}
+              </button>
+            </div>
+          ) : (
+            <ScanCNI
+              onScanSuccess={handleScanSuccess}
+              onClose={()=>setShowScan(false)}
+              typeDocument="CNI"
+            />
+          )}
+        </div>
+      )}
 
       <div style={SEC}>Identité</div>
       <div className="form-grid-2" style={g2}>
