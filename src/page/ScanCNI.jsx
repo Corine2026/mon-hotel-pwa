@@ -2,10 +2,15 @@
  * ╔══════════════════════════════════════════════════════════════════╗
  * ║   HÔTEL MAMFOUO GLOIRE — COMPOSANT : ScanCNI                    ║
  * ║   Scan OCR via WEBCAM PC ou import fichier                      ║
- * ║   → Tesseract.js → Extraction → Auto-remplissage formulaire     ║
+ * ║   → Google Cloud Vision (via backend) → Extraction →            ║
+ * ║     Auto-remplissage formulaire                                 ║
  * ╚══════════════════════════════════════════════════════════════════╝
  *
- *  Dépendances : npm install tesseract.js
+ *  L'OCR est désormais effectué par Google Cloud Vision, appelé via
+ *  l'endpoint backend POST /api/ScanDocuments/ocr — la clé API reste
+ *  côté serveur, jamais exposée au frontend. Le parsing des champs
+ *  (parseOCRText) reste identique à avant, seul le moteur de
+ *  reconnaissance de texte a changé.
  *
  *  Usage :
  *    import ScanCNI from './ScanCNI';
@@ -50,61 +55,8 @@ const C = {
 };
 
 /* ─────────────────────────────────────────────────────────────────────────────
-   MODES DE L'INTERFACE
-   idle       → choix entre webcam / fichier
-   webcam     → flux vidéo en direct via getUserMedia()
-   preview    → image capturée, prête à scanner
-   processing → OCR Tesseract.js en cours
-   success    → données extraites, affichage résultat
-   error      → échec scan
+   OCR PARSER — extrait les champs depuis le texte brut renvoyé par l'OCR
 ───────────────────────────────────────────────────────────────────────────── */
-
-/* ─────────────────────────────────────────────────────────────────────────────
-   OCR PARSER — extrait les champs depuis le texte brut Tesseract
-   Optimisé pour CNI camerounaise + passeports francophones
-───────────────────────────────────────────────────────────────────────────── */
-/**
- * Parser OCR calqué exactement sur les deux formats de CNI camerounaises :
- *
- * FORMAT A — CNI PROVISOIRE (titre d'identité provisoire) :
- *   Nom / Name          → DJUISSE TATSING
- *   Prénoms / Surnames  → GALLELE CORINE
- *   Né(e) le / Born on  → 01.12.2003   A / At  BAFOUSSAM
- *   Date de délivrance  → 20.12.2024
- *   Valable du          → 20.12.2024   au  20.03.2025
- *   Identifiant demande → OU01255I5JAWW6EKHRG2
- *
- * FORMAT B — CNI BIOMÉTRIQUE :
- *   NOM/SURNAME         → POKAM POPBOU
- *   PRENOMS/GIVEN NAMES → ANGE LOIQUE
- *   DATE DE NAISSANCE/DATE OF BIRTH → 15.08.2000
- *   LIEU DE NAISSANCE/PLACE OF BIRTH → BAFOUSSAM
- *   SEXE/SEX            → F
- */
-function parseOCRText(rawText) {
-  if (!rawText) return {};
-  const res = {};
-
-  // Normalisation : on travaille sur le texte original ET en majuscules
-  const raw  = rawText;
-  const up   = rawText.toUpperCase();
-  const lines = rawText.split("\n").map(l => l.trim()).filter(Boolean);
-
-  /* ──────────────────────────────────────────────────────────────────────
-     Utilitaire : parser une date DD.MM.YYYY ou DD/MM/YYYY ou DD-MM-YYYY
-     et la convertir en YYYY-MM-DD pour les inputs HTML type="date"
-  ────────────────────────────────────────────────────────────────────── */
-  const parseDate = (str) => {
-    if (!str) return null;
-    const clean = str.trim();
-    const m = clean.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})/);
-    if (!m) return null;
-    const d = new Date(`${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`);
-    return isNaN(d) ? null : d.toISOString().split("T")[0];
-  };
-
-  // Mots/fragments qui indiquent qu'on a capturé un résidu de l'en-tête
-// ou d'un autre champ plutôt qu'un vrai nom
 const NOISE_BLACKLIST = [
   "REPUBL", "CAMEROUN", "CAMEROON", "NATIONAL", "IDENTITE", "IDENTITY",
   "CARTE", "CARD", "NOM", "NAME", "SURNAME", "PRENOM", "GIVEN",
@@ -112,8 +64,6 @@ const NOISE_BLACKLIST = [
   "PROFESSION", "OCCUPATION", "SIGNATURE",
 ];
 
-// Un nom valide : que des lettres (accents inclus), espaces, apostrophes,
-// tirets — longueur raisonnable, et rien de la liste noire
 const isPlausibleName = (str) => {
   if (!str) return false;
   const s = str.trim();
@@ -123,81 +73,71 @@ const isPlausibleName = (str) => {
   return !NOISE_BLACKLIST.some(word => upper.includes(word));
 };
 
-  /* ──────────────────────────────────────────────────────────────────────
-     Utilitaire : extraire la valeur qui suit un label billingue
-     ex: extractAfterLabel("NOM", "NAME") → "DJUISSE TATSING"
-         cherche "NOM" ou "NAME", puis prend la prochaine ligne non-vide
-         OU le contenu sur la même ligne après les deux-points / slash
-  ────────────────────────────────────────────────────────────────────── */
+function parseOCRText(rawText) {
+  if (!rawText) return {};
+  const res = {};
+
+  const raw  = rawText;
+  const up   = rawText.toUpperCase();
+  const lines = rawText.split("\n").map(l => l.trim()).filter(Boolean);
+
+  const parseDate = (str) => {
+    if (!str) return null;
+    const clean = str.trim();
+    const m = clean.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})/);
+    if (!m) return null;
+    const d = new Date(`${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`);
+    return isNaN(d) ? null : d.toISOString().split("T")[0];
+  };
+
   const extractAfterLabel = (...labels) => {
-  for (const label of labels) {
-    const idx = up.indexOf(label);
-    if (idx === -1) continue;
+    for (const label of labels) {
+      const idx = up.indexOf(label);
+      if (idx === -1) continue;
 
-    const lineAfter = up.slice(idx + label.length).split("\n")[0];
-    const sameLine  = lineAfter.replace(/^[\s:\/\-|]+/, "").trim();
-    if (sameLine.length >= 2 && !/^\d+$/.test(sameLine)) {
-      const cleaned = sameLine
-        .split(/\s{2,}|\|/)[0]
-        .replace(/\b(NAME|SURNAME|GIVEN\s*NAMES?|PRENOM|BIRTH|DATE)\b/gi, "")
-        .trim();
-      if (isPlausibleName(cleaned)) return cleaned;   // ← validation ajoutée
-    }
-
-    const labelLineIdx = lines.findIndex(l => l.toUpperCase().includes(label));
-    if (labelLineIdx >= 0 && labelLineIdx + 1 < lines.length) {
-      const nextLine = lines[labelLineIdx + 1].trim();
-      if (nextLine.length >= 2 && !/^[0-9.\/\-]+$/.test(nextLine)) {
-        const cleaned2 = nextLine
-          .split(/\s{2,}/)[0]
-          .replace(/\b(NAME|SURNAME|GIVEN\s*NAMES?)\b/gi, "")
+      const lineAfter = up.slice(idx + label.length).split("\n")[0];
+      const sameLine  = lineAfter.replace(/^[\s:\/\-|]+/, "").trim();
+      if (sameLine.length >= 2 && !/^\d+$/.test(sameLine)) {
+        const cleaned = sameLine
+          .split(/\s{2,}|\|/)[0]
+          .replace(/\b(NAME|SURNAME|GIVEN\s*NAMES?|PRENOM|BIRTH|DATE)\b/gi, "")
           .trim();
-        if (isPlausibleName(cleaned2)) return cleaned2;  // ← validation ajoutée
+        if (isPlausibleName(cleaned)) return cleaned;
       }
-      // Si la ligne suivante n'est pas plausible, essaie la ligne d'après
-      // (utile si l'OCR a inséré une ligne vide ou un résidu entre le label et le nom)
-      if (labelLineIdx + 2 < lines.length) {
-        const nextLine2 = lines[labelLineIdx + 2].trim();
-        const cleaned3 = nextLine2.split(/\s{2,}/)[0].trim();
-        if (isPlausibleName(cleaned3)) return cleaned3;
+
+      const labelLineIdx = lines.findIndex(l =>
+        l.toUpperCase().includes(label)
+      );
+      if (labelLineIdx >= 0 && labelLineIdx + 1 < lines.length) {
+        const nextLine = lines[labelLineIdx + 1].trim();
+        if (nextLine.length >= 2 && !/^[0-9.\/\-]+$/.test(nextLine)) {
+          const cleaned2 = nextLine
+            .split(/\s{2,}/)[0]
+            .replace(/\b(NAME|SURNAME|GIVEN\s*NAMES?)\b/gi, "")
+            .trim();
+          if (isPlausibleName(cleaned2)) return cleaned2;
+        }
+        if (labelLineIdx + 2 < lines.length) {
+          const nextLine2 = lines[labelLineIdx + 2].trim();
+          const cleaned3 = nextLine2.split(/\s{2,}/)[0].trim();
+          if (isPlausibleName(cleaned3)) return cleaned3;
+        }
       }
     }
-  }
-  return null;
-};
-  /* ══════════════════════════════════════════════════════════════════════
-     1. NOM (Nom de famille)
-     CNI provisoire  : "Nom\nName" suivi de "DJUISSE TATSING"
-     CNI biométrique : "NOM/SURNAME" suivi de "POKAM POPBOU"
-  ══════════════════════════════════════════════════════════════════════ */
+    return null;
+  };
+
   const nomRaw = extractAfterLabel(
     "NOM/SURNAME", "NOM / SURNAME", "NOM\nNAME", "NOM",
   );
-  if (nomRaw) {
-    // Sur la CNI provisoire le nom et le prénom sont sur la même ligne parfois
-    // ex: "DJUISSE TATSING" = nom, on prend tout jusqu'à un double espace
-    res.nom = nomRaw.split(/\s{2,}/)[0].trim();
-  }
+  if (nomRaw) res.nom = nomRaw.split(/\s{2,}/)[0].trim();
 
-  /* ══════════════════════════════════════════════════════════════════════
-     2. PRÉNOM(S)
-     CNI provisoire  : "Prénoms\nSurnames" suivi de "GALLELE CORINE"
-     CNI biométrique : "PRENOMS/GIVEN NAMES" suivi de "ANGE LOIQUE"
-  ══════════════════════════════════════════════════════════════════════ */
   const prenomRaw = extractAfterLabel(
     "PRENOMS/GIVEN NAMES", "PRENOM/GIVEN NAME",
     "PRÉNOMS\nSURNAMES", "PRÉNOMS", "PRENOMS",
   );
   if (prenomRaw) res.prenom = prenomRaw.split(/\s{2,}/)[0].trim();
 
-  /* ══════════════════════════════════════════════════════════════════════
-     3. DATE DE NAISSANCE
-     CNI provisoire  : "Né(e) le\nBorn on  01.12.2003"
-     CNI biométrique : "DATE DE NAISSANCE/DATE OF BIRTH\n15.08.2000"
-     On collecte TOUTES les dates du texte, puis on filtre par logique
-     (date de naissance = la plus ancienne qui est dans [1940, aujourd'hui-15ans])
-  ══════════════════════════════════════════════════════════════════════ */
-  // Extraction directe via label
   const dnLabelPatterns = [
     /N[ÉE]E?\s*(?:LE)?\s*[\/\\|]?\s*BORN\s*ON\s*[:\|]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
     /DATE\s*DE\s*NAISSANCE\s*[\/]?\s*DATE\s*OF\s*BIRTH\s*[:\n]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
@@ -209,7 +149,6 @@ const isPlausibleName = (str) => {
     if (m) { const d = parseDate(m[1]); if (d) { res.dateNaissance = d; break; } }
   }
 
-  // Fallback : trouver toutes les dates DD.MM.YYYY dans le texte
   if (!res.dateNaissance) {
     const allDates = [];
     const dateRx = /\b(\d{1,2}[\/\-\.])(0?[1-9]|1[0-2])[\/\-\.](\d{4})\b/g;
@@ -218,17 +157,12 @@ const isPlausibleName = (str) => {
       const d = parseDate(m[0]);
       if (d) allDates.push(d);
     }
-    // La date de naissance est typiquement la plus ancienne (avant 2010)
     const dn = allDates
       .filter(d => parseInt(d.slice(0,4)) < 2010 && parseInt(d.slice(0,4)) > 1930)
       .sort()[0];
     if (dn) res.dateNaissance = dn;
   }
 
-  /* ══════════════════════════════════════════════════════════════════════
-     4. LIEU DE NAISSANCE
-     "A / At  BAFOUSSAM"  ou  "LIEU DE NAISSANCE/PLACE OF BIRTH\nBAFOUSSAM"
-  ══════════════════════════════════════════════════════════════════════ */
   const lieuPatterns = [
     /\bA\s*\/?\s*AT\s*[:\|]?\s*([A-ZÀÉÈÊ]{3,30})/i,
     /LIEU\s*DE\s*NAISSANCE\s*[\/]?\s*PLACE\s*OF\s*BIRTH\s*[:\n]?\s*([A-ZÀÉÈÊ]{3,30})/i,
@@ -239,18 +173,11 @@ const isPlausibleName = (str) => {
     if (m && m[1]) { res.lieuNaissance = m[1].trim(); break; }
   }
 
-  /* ══════════════════════════════════════════════════════════════════════
-     5. SEXE
-     CNI biométrique : "F" ou "M" isolé sur sa ligne après la date de naissance
-     CNI provisoire  : pas de champ sexe explicite
-  ══════════════════════════════════════════════════════════════════════ */
   const sexePatterns = [
     /SEXE\s*[\/]?\s*SEX\s*[:\|]?\s*([MF])\b/i,
     /\bSEX\s*[:\|]?\s*([MF])\b/i,
-    // Sur la CNI biométrique le sexe est souvent seul sur une ligne entre
-    // la date de naissance et la taille
     /^\s*([MF])\s*$/m,
-    /\b([MF])\s+1\.\d{2}\b/,   // "F 1.86" (sexe + taille)
+    /\b([MF])\s+1\.\d{2}\b/,
   ];
   for (const p of sexePatterns) {
     const m = raw.match(p);
@@ -260,23 +187,11 @@ const isPlausibleName = (str) => {
     }
   }
 
-  /* ══════════════════════════════════════════════════════════════════════
-     6. NATIONALITÉ — toujours Camerounaise pour ces documents
-  ══════════════════════════════════════════════════════════════════════ */
   if (/CAMEROUN|CAMEROON/i.test(raw)) res.nationalite = "Camerounaise";
 
-  /* ══════════════════════════════════════════════════════════════════════
-     7. NUMÉRO DE DOCUMENT
-     CNI provisoire  : "OU01255I5JAWW6EKHRG2" (identifiant demande)
-                       ou "KIT255"
-     CNI biométrique : numéro sur le bord de la carte (MRZ ou code-barres)
-  ══════════════════════════════════════════════════════════════════════ */
   const numPatterns = [
-    // Identifiant demande format provisoire : lettres+chiffres 18-20 chars
     /\b([A-Z]{2}\d{5}[A-Z0-9]{8,14})\b/,
-    // Format biométrique côté carte
     /\b([A-Z]{1,2}\d{7,9}[A-Z]?)\b/,
-    // Fallback : toute séquence alphanumérique longue isolée
     /\b([A-Z0-9]{10,20})\b/,
   ];
   for (const p of numPatterns) {
@@ -287,12 +202,6 @@ const isPlausibleName = (str) => {
     }
   }
 
-  /* ══════════════════════════════════════════════════════════════════════
-     8. DATES DE DÉLIVRANCE ET D'EXPIRATION
-     CNI provisoire : "Date de délivrance  20.12.2024"
-                      "Valable du 20.12.2024  au  20.03.2025"
-     CNI biométrique : généralement au dos de la carte (non scanné ici)
-  ══════════════════════════════════════════════════════════════════════ */
   const delivPatterns = [
     /DATE?\s*DE?\s*D[ÉE]LIVRANCE\s*[:\|]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
     /DATE\s*OF\s*ISSUE\s*[:\|]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4})/i,
@@ -336,7 +245,7 @@ const CSS = `
    COMPOSANT PRINCIPAL
 ───────────────────────────────────────────────────────────────────────────── */
 export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }) {
-  const [mode,         setMode]        = useState("idle");   // idle|webcam|preview|processing|success|error
+  const [mode,         setMode]        = useState("idle");
   const [progress,     setProgress]    = useState(0);
   const [progressMsg,  setProgressMsg] = useState("");
   const [confidence,   setConfidence]  = useState(null);
@@ -353,7 +262,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
   const streamRef    = useRef(null);
   const fileInputRef = useRef(null);
 
-  /* ── Stopper le flux webcam proprement à chaque changement de mode ── */
   const stopStream = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(t => t.stop());
@@ -362,13 +270,11 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
   }, []);
 
   useEffect(() => {
-    return () => stopStream(); // cleanup au démontage
+    return () => stopStream();
   }, [stopStream]);
 
-  /* ── Lister les caméras disponibles ── */
   const listCameras = useCallback(async () => {
     try {
-      // Demande d'abord les permissions (nécessaire avant enumerateDevices)
       const tempStream = await navigator.mediaDevices.getUserMedia({ video: true });
       tempStream.getTracks().forEach(t => t.stop());
 
@@ -384,7 +290,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
     }
   }, []);
 
-  /* ── Démarrer le flux webcam ── */
   const startWebcam = useCallback(async (deviceId) => {
     stopStream();
     setMode("webcam");
@@ -420,7 +325,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
     }
   }, [listCameras, startWebcam]);
 
-  /* ── Capturer une frame depuis la vidéo ── */
   const captureFrame = useCallback(() => {
     if (!videoRef.current || !canvasRef.current) return;
     setCapturing(true);
@@ -431,7 +335,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
     canvas.height = video.videoHeight;
     const ctx = canvas.getContext("2d");
 
-    // Dessin du frame + délai léger pour que le rendu soit stable
     ctx.drawImage(video, 0, 0);
     const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
     setImagePreview(dataUrl);
@@ -440,87 +343,68 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
     setCapturing(false);
   }, [stopStream]);
 
-  /* ── Lancer l'OCR sur l'image (dataUrl ou File) ── */
+  /* ── Convertit dataURL ou File/Blob en base64 pur (sans préfixe data:...) ── */
+  const toBase64 = (imageSource) => new Promise((resolve, reject) => {
+    if (typeof imageSource === "string" && imageSource.startsWith("data:")) {
+      resolve(imageSource.split(",")[1]);
+      return;
+    }
+    if (imageSource instanceof File || imageSource instanceof Blob) {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(",")[1]);
+      reader.onerror = reject;
+      reader.readAsDataURL(imageSource);
+      return;
+    }
+    reject(new Error("Format d'image non pris en charge."));
+  });
+
+  /* ── Lancer l'OCR sur l'image (dataUrl ou File) via Google Vision (backend) ── */
   const runOCR = useCallback(async (imageSource) => {
     setMode("processing");
-    setProgress(10);
-    setProgressMsg("Chargement de Tesseract.js…");
+    setProgress(15);
+    setProgressMsg("Préparation de l'image…");
     setErrorMsg("");
 
     try {
-      const { createWorker } = await import("tesseract.js");
+      const base64 = await toBase64(imageSource);
 
-      setProgress(22);
-      setProgressMsg("Initialisation du moteur OCR…");
+      setProgress(40);
+      setProgressMsg("Analyse du document (Google Vision)…");
 
-      const worker = await createWorker("fra+eng", 1, {
-        logger: m => {
-          if (m.status === "recognizing text") {
-            const pct = Math.round(m.progress * 55) + 35;
-            setProgress(pct);
-            setProgressMsg(`Reconnaissance OCR : ${Math.round(m.progress * 100)}%`);
-          }
-        }
+      const ocrResponse = await fetch(`${API_BASE_URL}/ScanDocuments/ocr`, {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ imageBase64: base64 }),
       });
 
-      // Paramètres optimisés pour les CNI camerounaises :
-      // - PSM 6 : suppose un bloc de texte uniforme (meilleur pour documents structurés)
-      // - OEM 1 : moteur LSTM seul (plus précis que le legacy)
-      // - preserve_interword_spaces : garde les espaces entre mots (important pour
-      //   "DJUISSE TATSING" vs "DJUISSETATSING")
-      // - tessedit_char_whitelist : on n'exclut rien pour ne pas rater les dates (points)
-      //   et les identifiants alphanumériques mixtes
-      await worker.setParameters({
-        tessedit_pageseg_mode: "6",
-        tessedit_ocr_engine_mode: "1",
-        preserve_interword_spaces: "1",
-        // Aide Tesseract à reconnaître les caractères courants sur CNI camerounaise
-        tessedit_char_whitelist:
-          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" +
-          "ÀÂÄÉÈÊËÎÏÔÖÙÛÜÇàâäéèêëîïôöùûüç" +
-          "0123456789 .,/-:|()\n",
-      });
+      if (!ocrResponse.ok) {
+        const errText = await ocrResponse.text();
+        throw new Error(errText || "Erreur lors de l'analyse OCR.");
+      }
 
-      setProgress(35);
-      setProgressMsg("Analyse du document…");
-
-      const { data } = await worker.recognize(imageSource);
-      await worker.terminate();
-
-      const conf = Math.round(data.confidence);
-      setConfidence(conf);
-      setRawText(data.text);
-
-      // Log du texte brut pour faciliter le debug (visible dans la console du navigateur)
-      console.group("🔍 OCR Result");
-      console.log("Confidence:", conf + "%");
-      console.log("Raw text:\n" + data.text);
-      console.groupEnd();
-
-      setProgress(92);
+      setProgress(75);
       setProgressMsg("Extraction des données…");
 
-      const fields = parseOCRText(data.text);
+      const ocrResult = await ocrResponse.json();
+      const conf = Math.round(ocrResult.confidence ?? 0);
+      setConfidence(conf);
+      setRawText(ocrResult.text ?? "");
+
+      console.group("🔍 OCR Result (Google Vision)");
+      console.log("Confidence:", conf + "%");
+      console.log("Raw text:\n" + ocrResult.text);
+      console.groupEnd();
+
+      const fields = parseOCRText(ocrResult.text ?? "");
       console.log("Parsed fields:", fields);
 
-      // Évaluation qualité
       let finalMode = "success";
-      if (conf < 35) finalMode = "error";
-      else if (conf < 55) finalMode = "blurry";
+      if (conf < 35 || !ocrResult.text) finalMode = "error";
+      else if (conf < 60) finalMode = "blurry";
 
       // Sauvegarde backend (non bloquant)
       try {
-        let base64 = null;
-        if (typeof imageSource === "string" && imageSource.startsWith("data:")) {
-          base64 = imageSource.split(",")[1];
-        } else if (imageSource instanceof File || imageSource instanceof Blob) {
-          const reader = new FileReader();
-          base64 = await new Promise(res => {
-            reader.onload = () => res(reader.result.split(",")[1]);
-            reader.readAsDataURL(imageSource);
-          });
-        }
-
         await fetch(`${API_BASE_URL}/ScanDocuments/sauvegarder`, {
           method: "POST",
           headers: getAuthHeaders(),
@@ -529,7 +413,7 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
             typeDocument,
             scoreConfiance : conf,
             qualiteImage   : conf >= 75 ? "Bonne" : conf >= 55 ? "Acceptable" : "Mauvaise",
-            texteOCRBrut   : data.text,
+            texteOCRBrut   : ocrResult.text,
             imageBase64    : base64,
           }),
         });
@@ -541,7 +425,7 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
       setMode(finalMode === "blurry" ? "blurry" : finalMode);
 
       if (finalMode !== "error") {
-        onScanSuccess?.({ ...fields, scoreConfiance: conf, texteOCRBrut: data.text });
+        onScanSuccess?.({ ...fields, scoreConfiance: conf, texteOCRBrut: ocrResult.text });
       }
 
     } catch (err) {
@@ -551,7 +435,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
     }
   }, [typeDocument, onScanSuccess]);
 
-  /* ── Import depuis un fichier ── */
   const handleFileChange = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -561,7 +444,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
     e.target.value = "";
   };
 
-  /* ── Reset complet ── */
   const reset = () => {
     stopStream();
     setMode("idle");
@@ -575,13 +457,9 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
     setCapturing(false);
   };
 
-  /* ─────────────────────────────────────────────────────────────────────────
-     RENDU
-  ───────────────────────────────────────────────────────────────────────── */
   return (
     <>
       <style>{CSS}</style>
-      {/* Canvas caché pour la capture webcam */}
       <canvas ref={canvasRef} style={{ display:"none" }}/>
 
       <div style={{
@@ -590,7 +468,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
         padding:20, fontFamily:"'Outfit',sans-serif",
       }}>
 
-        {/* ── EN-TÊTE ── */}
         <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16 }}>
           <div>
             <div style={{ fontFamily:"'Cinzel',serif", fontSize:15, fontWeight:600, color:"#fff" }}>
@@ -605,11 +482,9 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
           )}
         </div>
 
-        {/* ══════════ MODE : IDLE ══════════ */}
         {mode === "idle" && (
           <div>
             <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:14 }}>
-              {/* Bouton Webcam */}
               <button
                 onClick={handleOpenWebcam}
                 style={{ padding:"18px 12px", borderRadius:12, background:"linear-gradient(135deg,rgba(14,42,138,.6),rgba(0,180,255,.2))", border:"1px solid rgba(0,180,255,.35)", color:"#fff", cursor:"pointer", textAlign:"center" }}
@@ -619,7 +494,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
                 <div style={{ fontSize:11, color:C.w60, marginTop:4 }}>Flux vidéo en direct</div>
               </button>
 
-              {/* Bouton Import fichier */}
               <button
                 onClick={()=>fileInputRef.current?.click()}
                 style={{ padding:"18px 12px", borderRadius:12, background:"rgba(255,255,255,.06)", border:"1px solid rgba(255,255,255,.15)", color:"#fff", cursor:"pointer", textAlign:"center" }}
@@ -635,16 +509,15 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
             <div style={{ fontSize:11.5, color:C.w60, background:"rgba(0,180,255,.06)", borderRadius:8, padding:"10px 12px", lineHeight:1.7 }}>
               <strong style={{ color:C.orange }}>Conseils pour un bon scan :</strong><br/>
               • Posez le document à plat, face visible, sur un fond sombre<br/>
+              • Cadrez uniquement la carte, sans les mains ni le décor autour<br/>
               • Assurez-vous d'une bonne luminosité sans reflets<br/>
               • Tenez la caméra stable et perpendiculaire au document
             </div>
           </div>
         )}
 
-        {/* ══════════ MODE : WEBCAM ══════════ */}
         {mode === "webcam" && (
           <div>
-            {/* Sélecteur de caméra si plusieurs disponibles */}
             {cameras.length > 1 && (
               <div style={{ marginBottom:10 }}>
                 <select
@@ -659,7 +532,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
               </div>
             )}
 
-            {/* Flux vidéo */}
             <div className="scan-video-wrap" style={{
               position:"relative", borderRadius:12, overflow:"hidden",
               border:"2px solid rgba(0,180,255,.4)", marginBottom:12,
@@ -673,9 +545,7 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
                 style={{ width:"100%", display:"block", maxHeight:280, objectFit:"cover" }}
               />
 
-              {/* Guides de cadrage du document (coins + ligne de scan) */}
               <div style={{ position:"absolute", inset:0, pointerEvents:"none" }}>
-                {/* Coins de guidage */}
                 {["topleft","topright","bottomleft","bottomright"].map(pos=>(
                   <div key={pos} style={{
                     position:"absolute",
@@ -688,7 +558,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
                     borderRight: pos.includes("right")  ? `3px solid ${C.cyan}` : "none",
                   }}/>
                 ))}
-                {/* Ligne de scan animée */}
                 <div style={{
                   position:"absolute", left:"5%", right:"5%", height:2,
                   background:`linear-gradient(90deg,transparent,${C.cyan},transparent)`,
@@ -713,7 +582,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
           </div>
         )}
 
-        {/* ══════════ MODE : PREVIEW (image capturée, avant OCR) ══════════ */}
         {mode === "preview" && imagePreview && (
           <div>
             <div style={{ borderRadius:10, overflow:"hidden", marginBottom:12, border:"1px solid rgba(0,180,255,.25)" }}>
@@ -736,7 +604,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
           </div>
         )}
 
-        {/* ══════════ MODE : PROCESSING ══════════ */}
         {mode === "processing" && (
           <div>
             {imagePreview && (
@@ -763,7 +630,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
           </div>
         )}
 
-        {/* ══════════ MODE : SUCCESS / BLURRY ══════════ */}
         {(mode === "success" || mode === "blurry") && extracted && (
           <div>
             <div style={{
@@ -783,7 +649,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
               </div>
             </div>
 
-            {/* Données extraites */}
             <div style={{ background:"rgba(255,255,255,.04)", border:"1px solid rgba(255,255,255,.08)", borderRadius:10, padding:14, marginBottom:14 }}>
               <div style={{ fontSize:11, textTransform:"uppercase", letterSpacing:".8px", color:C.cyan, fontWeight:600, marginBottom:10 }}>
                 Données extraites
@@ -821,7 +686,6 @@ export default function ScanCNI({ onScanSuccess, onClose, typeDocument = "CNI" }
           </div>
         )}
 
-        {/* ══════════ MODE : ERROR ══════════ */}
         {mode === "error" && (
           <div>
             <div style={{
