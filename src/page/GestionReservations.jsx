@@ -203,6 +203,7 @@ const GLOBAL_CSS = `
    ICÔNES SVG
 ───────────────────────────────────────────────────────────────────────────── */
 const Ico = {
+  Home      : ()=><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>,
   Menu      : ()=><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>,
   Dashboard : ()=><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>,
   Bed       : ()=><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>,
@@ -568,23 +569,20 @@ function DetailPanel({ res, open, onClose, onEdit, onAskDelete, onConfirmer, onA
    COMPOSANT : Sidebar de navigation
 ───────────────────────────────────────────────────────────────────────────── */
 const ROUTES = {
-  dashboard:    "/chambres",
+  accueil:      "/",
+  dashboard:    "/dashboard",
   chambres:     "/chambres",
   reservations: "/reservations",
   clients:      "/clients",
-  housekeeping: "/chambres",
-  maintenance:  "/chambres",
-  facturation:  "/chambres",
 };
 
 function Sidebar({ active, navigate, onClose }) {
   const items = [
+    { id:"accueil",      label:"Accueil",      icon:<Ico.Home/>     },
     { id:"dashboard",    label:"Dashboard",    icon:<Ico.Dashboard/> },
     { id:"chambres",     label:"Chambres",     icon:<Ico.Bed/>       },
     { id:"reservations", label:"Réservations", icon:<Ico.Calendar/>  },
     { id:"clients",      label:"Clients",      icon:<Ico.Users/>     },
-    { id:"maintenance",  label:"Maintenance",  icon:<Ico.Wrench/>    },
-    { id:"facturation",  label:"Facturation",  icon:<Ico.Money/>     },
   ];
   return (
     <aside className="app-sidebar" style={{ width:220, height:"100%", background:"linear-gradient(180deg,#0a1a5c 0%,#060e2b 100%)", borderRight:"1px solid rgba(0,180,255,.15)", display:"flex", flexDirection:"column", flexShrink:0 }}>

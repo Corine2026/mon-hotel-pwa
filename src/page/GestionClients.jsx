@@ -199,6 +199,7 @@ function useToast() {
    ICÔNES SVG
 ───────────────────────────────────────────────────────────────────────────── */
 const Ico = {
+  Home    : ()=><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>,
   Menu    : ()=><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>,
   Users   : ()=><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>,
   Plus    : ()=><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>,
@@ -542,25 +543,23 @@ function DetailPanel({ client, hist, open, onClose, onEdit, onAskDelete }) {
 ───────────────────────────────────────────────────────────────────────────── */
 // Map id de menu -> route react-router réelle.
 const ROUTES = {
-  dashboard:    "/chambres",
+  accueil:      "/",
+  dashboard:    "/dashboard",
   chambres:     "/chambres",
   reservations: "/reservations",
   clients:      "/clients",
-  maintenance:  "/chambres",
-  facturation:  "/chambres",
 };
 
 function Sidebar({ active, navigate, onClose }) {
   const items = [
+    { id:"accueil",      label:"Accueil",      icon:<Ico.Home/>  },
     { id:"dashboard",    label:"Dashboard",    icon:<Ico.Grid/>  },
     { id:"chambres",     label:"Chambres",     icon:<Ico.Hotel/> },
     { id:"reservations", label:"Réservations", icon:<Ico.History/> },
     { id:"clients",      label:"Clients",      icon:<Ico.Users/> },
-    { id:"maintenance",  label:"Maintenance",  icon:<Ico.Alert/> },
-    { id:"facturation",  label:"Facturation",  icon:<Ico.IdCard/> },
   ];
   const goTo = (id) => {
-    if (navigate) navigate(ROUTES[id] || "/chambres");
+    if (navigate) navigate(ROUTES[id] || "/dashboard");
     if (onClose) onClose();
   };
   return (
